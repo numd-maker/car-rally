@@ -1,0 +1,990 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 1st-Person Asphalt Rally Game</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body, html { margin:0; padding:0; overflow:hidden; width:100%; height:100%; user-select:none; background:#0c0f12; font-family:'Segoe UI',Roboto,Arial,sans-serif; }
+        #game-container { position:relative; width:100%; height:100%; }
+
+        /* ── 콕핏 오버레이 ── */
+        #cockpit-overlay { position:absolute; top:0; left:0; width:100%; height:100%; pointer-events:none; z-index:5; transition:transform 0.05s ease-out; }
+
+        #windshield-top { position:absolute; top:0; left:0; right:0; height:6%; background:linear-gradient(180deg,#111 0%,transparent 100%); }
+
+        #a-pillar-left  { position:absolute; top:0; left:0;  width:8%; height:76%; background:linear-gradient(110deg,#181818 55%,#2a2a2a 100%); clip-path:polygon(0 0,100% 12%,100% 100%,0 100%); }
+        #a-pillar-right { position:absolute; top:0; right:0; width:8%; height:76%; background:linear-gradient(250deg,#181818 55%,#2a2a2a 100%); clip-path:polygon(0 12%,100% 0,100% 100%,0 100%); }
+
+        /* 후드: 화면 하단 가장자리에만 */
+        #hood { position:absolute; bottom:20%; left:10%; right:10%; height:6%; background:linear-gradient(180deg,transparent 0%,#8b0000 60%,#b40000 100%); clip-path:polygon(3% 0%,97% 0%,100% 100%,0% 100%); opacity:.85; }
+        #hood::after { content:''; position:absolute; top:10%; left:25%; right:25%; height:50%; background:linear-gradient(180deg,rgba(255,120,120,.15) 0%,transparent 100%); border-radius:50%; }
+
+        /* 대시보드: 하단 20% */
+        #dashboard-body { position:absolute; bottom:0; left:0; right:0; height:20%; background:linear-gradient(180deg,#222 0%,#141414 40%,#0a0a0a 100%); }
+
+        .wiper { position:absolute; bottom:26%; height:2px; background:#111; border-radius:2px; }
+        #wiper-l { left:26%; width:20%; transform-origin:left bottom; transform:rotate(-20deg); }
+        #wiper-r { right:18%; width:20%; transform-origin:right bottom; transform:rotate(18deg) scaleX(-1); }
+
+        /* 핸들 */
+        #steering-wheel-wrap { position:absolute; bottom:-55px; left:50%; transform:translateX(-50%); width:210px; height:210px; transition:transform 0.07s ease-out; }
+
+        /* ── 계기판 ── */
+        #gauge-cluster { position:absolute; bottom:1%; left:50%; transform:translateX(-50%); display:flex; gap:18px; align-items:flex-end; pointer-events:none; z-index:10; }
+        .gauge-ring { position:relative; width:105px; height:105px; }
+        .gauge-ring svg { width:100%; height:100%; }
+        .gauge-label { position:absolute; bottom:6px; left:50%; transform:translateX(-50%); font-family:monospace; font-size:10px; color:#9ca3af; white-space:nowrap; }
+        .gauge-value { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); font-family:monospace; font-weight:900; font-size:14px; color:#f59e0b; text-align:center; }
+        .gauge-unit { display:block; font-size:8px; color:#6b7280; margin-top:-2px; }
+        #gear-box { background:#0a0a0a; border:2px solid #374151; border-radius:8px; padding:7px 14px; text-align:center; margin-bottom:8px; }
+        #gear-box .gear-num { font-family:monospace; font-size:34px; font-weight:900; color:#34d399; line-height:1; }
+        #gear-box .gear-lbl { font-size:8px; color:#6b7280; letter-spacing:2px; }
+        #rpm-bar-wrap { position:absolute; bottom:2.5%; left:50%; transform:translateX(-50%); width:280px; pointer-events:none; z-index:10; }
+        #rpm-bg { width:100%; height:5px; background:#1f2937; border-radius:3px; overflow:hidden; border:1px solid #374151; }
+        #rpm-fill { height:100%; width:0%; border-radius:3px; background:linear-gradient(90deg,#10b981 0%,#10b981 60%,#fb923c 85%,#ef4444 100%); transition:width .05s; }
+
+        /* ── HUD 패널 토글 ── */
+        #hud-left { transition: opacity 0.3s, transform 0.3s; }
+        #hud-left.hidden-hud { opacity:0; pointer-events:none; transform:translateX(-16px); }
+        #hud-toggle-hint { position:absolute; top:6px; left:6px; z-index:20; font-size:10px; color:rgba(255,255,255,.35); font-family:monospace; pointer-events:none; transition:opacity .3s; }
+
+        /* ── 스테이지 전환 ── */
+        #stage-transition { position:absolute; inset:0; background:black; z-index:60; display:flex; flex-direction:column; align-items:center; justify-content:center; opacity:0; pointer-events:none; transition:opacity .5s; }
+        #stage-transition.show { opacity:1; pointer-events:all; }
+        #stage-transition h2 { font-size:clamp(2rem,6vw,5rem); font-weight:900; font-style:italic; letter-spacing:.1em; }
+
+        @keyframes pulse-red { 0%,100%{opacity:1} 50%{opacity:.5} }
+        .collision-flash { animation:pulse-red .15s ease 3; }
+    </style>
+</head>
+<body class="bg-black text-white">
+<div id="game-container">
+    <div id="canvas-holder" class="w-full h-full"></div>
+
+    <!-- 콕핏 오버레이 -->
+    <div id="cockpit-overlay">
+        <div id="windshield-top"></div>
+        <div id="a-pillar-left"></div>
+        <div id="a-pillar-right"></div>
+
+        <div id="hood"></div>
+        <div class="wiper" id="wiper-l"></div>
+        <div class="wiper" id="wiper-r"></div>
+        <div id="dashboard-body"></div>
+
+        <svg id="steering-wheel-wrap" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+            <circle cx="100" cy="100" r="88" fill="none" stroke="#222" stroke-width="18"/>
+            <circle cx="100" cy="100" r="88" fill="none" stroke="#1a1a1a" stroke-width="18" stroke-dasharray="8 12"/>
+            <line x1="100" y1="12" x2="100" y2="70" stroke="#2a2a2a" stroke-width="12" stroke-linecap="round"/>
+            <line x1="12"  y1="144" x2="62"  y2="115" stroke="#2a2a2a" stroke-width="12" stroke-linecap="round"/>
+            <line x1="188" y1="144" x2="138" y2="115" stroke="#2a2a2a" stroke-width="12" stroke-linecap="round"/>
+            <circle cx="100" cy="100" r="28" fill="#1e1e1e" stroke="#333" stroke-width="3"/>
+            <circle cx="100" cy="100" r="18" fill="#111" stroke="#444" stroke-width="2"/>
+            <text x="100" y="105" text-anchor="middle" fill="#555" font-size="9" font-family="monospace" font-weight="bold">RALLY</text>
+            <line x1="100" y1="12" x2="100" y2="20" stroke="#ef4444" stroke-width="4" stroke-linecap="round"/>
+        </svg>
+
+        <!-- 계기판 -->
+        <div id="gauge-cluster">
+            <div class="gauge-ring">
+                <svg viewBox="0 0 110 110" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="55" cy="55" r="48" fill="#0a0a0a" stroke="#1f2937" stroke-width="2"/>
+                    <path id="speed-arc" d="M55 55 m-42 0 a42 42 0 1 1 84 0" fill="none" stroke="#f59e0b" stroke-width="6" stroke-linecap="round" transform="rotate(135 55 55)" stroke-dasharray="264" stroke-dashoffset="264"/>
+                    <line id="speed-needle" x1="55" y1="55" x2="55" y2="18" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round" transform="rotate(-135 55 55)"/>
+                    <circle cx="55" cy="55" r="5" fill="#ef4444"/><circle cx="55" cy="55" r="3" fill="#fff"/>
+                    <text x="55" y="78" text-anchor="middle" fill="#6b7280" font-size="8" font-family="monospace">0</text>
+                    <text x="20" y="75" text-anchor="middle" fill="#6b7280" font-size="7" font-family="monospace">80</text>
+                    <text x="90" y="75" text-anchor="middle" fill="#6b7280" font-size="7" font-family="monospace">200</text>
+                </svg>
+                <div class="gauge-value" id="speed-display">0<span class="gauge-unit">km/h</span></div>
+                <div class="gauge-label">SPEED</div>
+            </div>
+            <div id="gear-box"><div class="gear-num" id="gear-display">1</div><div class="gear-lbl">GEAR</div></div>
+            <div class="gauge-ring">
+                <svg viewBox="0 0 110 110" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="55" cy="55" r="48" fill="#0a0a0a" stroke="#1f2937" stroke-width="2"/>
+                    <path id="rpm-arc" d="M55 55 m-42 0 a42 42 0 1 1 84 0" fill="none" stroke="#10b981" stroke-width="6" stroke-linecap="round" transform="rotate(135 55 55)" stroke-dasharray="264" stroke-dashoffset="264"/>
+                    <line id="rpm-needle" x1="55" y1="55" x2="55" y2="18" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round" transform="rotate(-135 55 55)"/>
+                    <circle cx="55" cy="55" r="5" fill="#ef4444"/><circle cx="55" cy="55" r="3" fill="#fff"/>
+                    <text x="55" y="78" text-anchor="middle" fill="#6b7280" font-size="7" font-family="monospace">1.4k</text>
+                    <text x="20" y="75" text-anchor="middle" fill="#6b7280" font-size="7" font-family="monospace">4k</text>
+                    <text x="90" y="75" text-anchor="middle" fill="#ef4444"  font-size="7" font-family="monospace">8k</text>
+                </svg>
+                <div class="gauge-value" id="rpm-display">1400<span class="gauge-unit">RPM</span></div>
+                <div class="gauge-label">ENGINE</div>
+            </div>
+        </div>
+        <div id="rpm-bar-wrap"><div id="rpm-bg"><div id="rpm-fill"></div></div></div>
+    </div>
+
+    <!-- HUD 토글 힌트 -->
+    <div id="hud-toggle-hint">[ M ] HUD 토글</div>
+
+    <!-- HUD 좌측 -->
+    <div id="hud-left" class="absolute top-6 left-6 flex flex-col gap-2 z-10">
+        <div class="bg-black/85 backdrop-blur border border-neutral-800 p-4 rounded-xl shadow-2xl flex flex-col gap-1 min-w-[240px]">
+            <div class="flex justify-between items-center border-b border-neutral-800 pb-2 mb-2">
+                <span class="text-xs text-neutral-400 font-bold uppercase tracking-wider"><i class="fa-solid fa-road text-cyan-400 mr-1.5"></i>아스팔트 트랙</span>
+                <span id="stage-badge" class="px-2 py-0.5 bg-cyan-600/30 text-cyan-400 text-[10px] font-bold rounded border border-cyan-500/30">STAGE 1</span>
+            </div>
+            <div class="flex justify-between text-sm"><span class="text-neutral-400">속도</span><span id="hud-speed" class="font-mono font-bold text-white">0 km/h</span></div>
+            <div class="flex justify-between text-sm"><span class="text-neutral-400">기어</span><span id="hud-gear" class="font-mono font-bold text-cyan-400">1단</span></div>
+            <div class="flex justify-between text-sm"><span class="text-neutral-400">RPM</span><span id="hud-rpm" class="font-mono font-bold text-yellow-500">1400</span></div>
+            <div class="flex justify-between text-sm border-t border-neutral-800/50 pt-1.5 mt-1"><span class="text-neutral-400">완주율</span><span id="hud-progress" class="font-mono font-bold text-cyan-400">0%</span></div>
+            <div class="w-full bg-neutral-900 h-2 rounded overflow-hidden border border-neutral-800"><div id="progress-bar-fill" class="bg-cyan-500 h-full" style="width:0%;transition:width .2s"></div></div>
+            <div class="flex justify-between text-sm mt-2"><span class="text-neutral-400">차량 내구도</span><span id="hud-health" class="font-mono font-bold text-emerald-400">100%</span></div>
+            <div class="w-full bg-neutral-900 h-2 rounded overflow-hidden border border-neutral-800"><div id="health-bar-fill" class="bg-emerald-500 h-full" style="width:100%;transition:width .2s"></div></div>
+        </div>
+        <div class="bg-neutral-950/85 border border-neutral-800/80 p-3 rounded-xl max-w-xs text-xs">
+            <p class="font-bold mb-1.5 text-cyan-400"><i class="fa-solid fa-gamepad mr-1"></i> 조작 방법</p>
+            <ul class="space-y-1 text-[11px] text-neutral-400 list-disc list-inside">
+                <li><kbd class="px-1 py-0.5 bg-neutral-800 rounded text-white">↑/W</kbd> 가속</li>
+                <li><kbd class="px-1 py-0.5 bg-neutral-800 rounded text-white">↓/S</kbd> 감속/후진</li>
+                <li><kbd class="px-1 py-0.5 bg-neutral-800 rounded text-white">←→/AD</kbd> 조향</li>
+                <li><kbd class="px-1 py-0.5 bg-neutral-800 rounded text-white">Space</kbd> 핸드브레이크 <span class="text-amber-500">드리프트</span></li>
+                <li><kbd class="px-1 py-0.5 bg-neutral-800 rounded text-white">M</kbd> HUD 숨기기/보이기</li>
+            </ul>
+        </div>
+        <button id="sound-toggle-btn" class="px-4 py-2 bg-neutral-900/90 hover:bg-neutral-800 border border-neutral-700/60 rounded-xl text-xs flex items-center gap-2 self-start transition pointer-events-auto">
+            <i class="fa-solid fa-volume-high text-cyan-400"></i> 사운드 켜기
+        </button>
+    </div>
+
+    <!-- HUD 우측 타이머 -->
+    <div class="absolute top-6 right-6 z-10">
+        <div class="bg-black/85 backdrop-blur border border-neutral-800 px-5 py-3 rounded-xl shadow-2xl">
+            <span class="text-[10px] text-neutral-400 font-bold uppercase tracking-widest block"><i class="fa-regular fa-clock text-cyan-400 mr-1"></i>LAP TIME</span>
+            <span id="lap-timer" class="text-2xl font-mono font-black text-white">00:00.00</span>
+        </div>
+    </div>
+
+    <!-- 충돌 메시지 -->
+    <div id="game-message" class="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-red-600/90 text-white font-black text-xl italic px-6 py-3 rounded border border-red-500 shadow-2xl text-center hidden pointer-events-none z-30 uppercase"></div>
+
+    <!-- 게임 오버 화면 -->
+    <div id="gameover-overlay" class="absolute inset-0 bg-black/92 flex-col items-center justify-center p-6 text-center z-50 hidden">
+        <div class="w-24 h-24 bg-red-500/10 border-4 border-red-500 rounded-full flex items-center justify-center mb-5 animate-pulse">
+            <i class="fa-solid fa-car-burst text-red-500 text-4xl"></i>
+        </div>
+        <h2 class="text-4xl md:text-5xl font-black italic tracking-widest text-red-400 mb-2">GAME OVER</h2>
+        <p class="text-neutral-400 max-w-sm text-sm mb-2">차량 내구도가 0%가 되었습니다.</p>
+        <p class="text-neutral-500 text-xs mb-8">가드레일 충돌 횟수를 줄이고 다시 도전하세요!</p>
+        <div class="bg-neutral-900 p-4 rounded-2xl border border-neutral-800 max-w-xs w-full mb-8 flex flex-col gap-2">
+            <div class="flex justify-between text-sm"><span class="text-neutral-400">스테이지</span><span id="go-stage" class="font-mono font-bold text-red-400">STAGE 1</span></div>
+            <div class="flex justify-between text-sm"><span class="text-neutral-400">경과 시간</span><span id="go-time" class="font-mono font-bold text-neutral-300">00:00.00</span></div>
+            <div class="flex justify-between text-sm"><span class="text-neutral-400">완주율</span><span id="go-progress" class="font-mono font-bold text-neutral-300">0%</span></div>
+        </div>
+        <button id="gameover-retry-btn" class="px-8 py-3.5 bg-red-700 hover:bg-red-600 text-white font-bold rounded-full border border-red-500 transition shadow-lg shadow-red-900/40">
+            <i class="fa-solid fa-rotate-right mr-2"></i>다시 시작 (Retry)
+        </button>
+    </div>
+
+    <!-- 시작 화면 -->
+    <div id="start-overlay" class="absolute inset-0 bg-black/95 flex flex-col items-center justify-center p-6 text-center z-50">
+        <h1 class="text-5xl md:text-6xl font-black italic tracking-wider text-transparent bg-clip-text bg-gradient-to-r from-red-500 via-amber-400 to-cyan-400 mb-3">ASPHALT RALLY 3D</h1>
+        <p class="text-neutral-400 max-w-xl text-sm mb-8">1인칭 드라이버 시점의 리얼 랠리 레이싱. 2개의 스테이지를 완주하세요!</p>
+        <div class="grid grid-cols-2 gap-5 max-w-2xl w-full mb-8 text-left">
+            <div class="bg-neutral-900 p-4 rounded-xl border border-neutral-800">
+                <div class="text-amber-400 text-lg mb-1"><i class="fa-solid fa-tree"></i> STAGE 1 — 산악 숲길</div>
+                <p class="text-xs text-neutral-400 leading-relaxed">울창한 소나무 숲 사이를 달리는 구불구불한 산악 코스. 가드레일을 피해 피니시까지!</p>
+            </div>
+            <div class="bg-neutral-900 p-4 rounded-xl border border-amber-900/50">
+                <div class="text-orange-400 text-lg mb-1"><i class="fa-solid fa-sun"></i> STAGE 2 — 사막 황야</div>
+                <p class="text-xs text-neutral-400 leading-relaxed">작열하는 태양 아래 끝없는 사막을 질주! 선인장과 붉은 암석이 펼쳐지는 광야 코스.</p>
+            </div>
+        </div>
+        <button id="start-btn" class="px-10 py-4 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold text-lg rounded-full shadow-lg shadow-cyan-500/30 transform hover:scale-105 transition">
+            레이스 시작 (Start Race)
+        </button>
+    </div>
+
+    <!-- 스테이지 전환 화면 -->
+    <div id="stage-transition" class="stage-transition">
+        <div class="w-20 h-20 bg-amber-500/10 border-4 border-amber-400 rounded-full flex items-center justify-center mb-4">
+            <i class="fa-solid fa-flag-checkered text-amber-400 text-3xl"></i>
+        </div>
+        <h2 id="trans-title" class="text-transparent bg-clip-text bg-gradient-to-r from-amber-400 to-orange-500 mb-1">STAGE 1 CLEAR!</h2>
+        <p class="text-neutral-400 text-sm mb-2" id="trans-time"></p>
+        <p class="text-orange-300 font-bold text-lg mt-4 animate-pulse">STAGE 2 로딩 중...</p>
+    </div>
+
+    <!-- 피니시 화면 -->
+    <div id="finish-overlay" class="absolute inset-0 bg-black/90 flex-col items-center justify-center p-6 text-center z-50 hidden">
+        <div class="w-24 h-24 bg-amber-500/10 border-4 border-amber-500 rounded-full flex items-center justify-center mb-4 animate-bounce">
+            <i class="fa-solid fa-trophy text-amber-500 text-4xl"></i>
+        </div>
+        <h2 class="text-4xl md:text-5xl font-black italic tracking-widest text-amber-400 mb-2">ALL STAGES CLEAR!</h2>
+        <p class="text-neutral-400 max-w-sm text-sm mb-6">두 스테이지를 모두 완주했습니다!</p>
+        <div class="bg-neutral-900 p-5 rounded-2xl border border-neutral-800 max-w-md w-full mb-8 shadow-2xl flex flex-col gap-3">
+            <div class="flex justify-between text-sm"><span class="text-neutral-400">STAGE 1 기록</span><span id="final-time-s1" class="font-mono font-black text-xl text-cyan-400">--:--</span></div>
+            <div class="flex justify-between text-sm"><span class="text-neutral-400">STAGE 2 기록</span><span id="final-time-s2" class="font-mono font-black text-xl text-orange-400">--:--</span></div>
+            <div class="flex justify-between text-sm"><span class="text-neutral-400">남은 내구도</span><span id="final-health" class="font-mono font-bold text-lg text-emerald-400">100%</span></div>
+            <div class="flex justify-between text-sm"><span class="text-neutral-400">드라이버 등급</span><span id="final-rating" class="font-black text-xl text-yellow-400">S Class</span></div>
+        </div>
+        <button id="restart-btn" class="px-8 py-3.5 bg-neutral-800 hover:bg-neutral-700 text-white font-bold rounded-full border border-neutral-700 transition">
+            처음부터 다시 (Retry)
+        </button>
+    </div>
+</div>
+
+<script>
+// ══════════════════════════════════════════
+// GLOBALS
+// ══════════════════════════════════════════
+let scene, camera, renderer;
+let roadSpline;
+let sceneObjects = []; // 스테이지 전환 시 제거할 오브젝트들
+
+const CAR = {
+    pos: new THREE.Vector3(0,0.8,0),
+    dir: new THREE.Vector3(0,0,-1),
+    speed:0, angle:Math.PI, angVel:0,
+    health:100, gear:1, rpm:1400, targetRPM:1400,
+    collisionCD:0, driftMode:false, slipAngle:0
+};
+const PARAMS = {
+    maxSpeed:200, accel:0.72, drag:0.987, brake:1.8,
+    steerSpeed:0.0014, maxSteer:0.048,
+    roadHalfW:11.5, collisionBound:11.2, bounceSafe:8.5
+};
+const keys = {forward:false,backward:false,left:false,right:false,handbrake:false};
+
+let gameActive=false, startTime=null, elapsed=0;
+let currentStage=1;       // 현재 스테이지 (1 or 2)
+let stage1Time=0;         // 1스테이지 기록
+let highestProgress=0;
+let splineSamples=[];
+const SAMPLE_COUNT=400;
+
+// HUD 표시 여부
+let hudVisible = true;
+
+// ══════════════════════════════════════════
+// AUDIO
+// ══════════════════════════════════════════
+let audioCtx=null,engineOsc=null,engineGain=null,soundEnabled=false;
+document.getElementById('sound-toggle-btn').addEventListener('click',()=>{
+    if(!audioCtx) initAudio();
+    soundEnabled=!soundEnabled;
+    const btn=document.getElementById('sound-toggle-btn');
+    if(soundEnabled){ btn.innerHTML='<i class="fa-solid fa-volume-high text-emerald-400"></i> 사운드 끄기'; if(engineGain) engineGain.gain.setValueAtTime(0.08,audioCtx.currentTime); }
+    else{ btn.innerHTML='<i class="fa-solid fa-volume-xmark text-neutral-400"></i> 사운드 켜기'; if(engineGain) engineGain.gain.setValueAtTime(0,audioCtx.currentTime); }
+});
+function initAudio(){
+    try{
+        audioCtx=new(window.AudioContext||window.webkitAudioContext)();
+        engineOsc=audioCtx.createOscillator(); engineOsc.type='sawtooth'; engineOsc.frequency.value=60;
+        const flt=audioCtx.createBiquadFilter(); flt.type='lowpass'; flt.frequency.value=280;
+        engineGain=audioCtx.createGain(); engineGain.gain.value=0;
+        engineOsc.connect(flt); flt.connect(engineGain); engineGain.connect(audioCtx.destination);
+        engineOsc.start();
+    }catch(e){console.warn('Audio init failed',e);}
+}
+function playCrashSound(){
+    if(!audioCtx||!soundEnabled) return;
+    const buf=audioCtx.createBuffer(1,audioCtx.sampleRate*0.35,audioCtx.sampleRate);
+    const d=buf.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1;
+    const src=audioCtx.createBufferSource(); src.buffer=buf;
+    const flt=audioCtx.createBiquadFilter(); flt.type='lowpass'; flt.frequency.value=130;
+    const g=audioCtx.createGain(); g.gain.setValueAtTime(0.4,audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.01,audioCtx.currentTime+0.3);
+    src.connect(flt); flt.connect(g); g.connect(audioCtx.destination); src.start();
+}
+function updateEngineAudio(rpm){ if(!audioCtx||!engineOsc||!soundEnabled) return; engineOsc.frequency.setTargetAtTime(45+(rpm/8000)*120,audioCtx.currentTime,0.05); }
+
+// ══════════════════════════════════════════
+// INIT
+// ══════════════════════════════════════════
+function init(){
+    const cont=document.getElementById('canvas-holder');
+    scene=new THREE.Scene();
+    camera=new THREE.PerspectiveCamera(72,cont.clientWidth/cont.clientHeight,0.1,2000);
+    renderer=new THREE.WebGLRenderer({antialias:true});
+    renderer.setSize(cont.clientWidth,cont.clientHeight);
+    renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+    cont.appendChild(renderer.domElement);
+    window.addEventListener('resize',()=>{ camera.aspect=cont.clientWidth/cont.clientHeight; camera.updateProjectionMatrix(); renderer.setSize(cont.clientWidth,cont.clientHeight); });
+
+    setupInput();
+    // 스테이지 1 씬 빌드
+    buildStage(1);
+    animate();
+}
+
+// ══════════════════════════════════════════
+// INPUT
+// ══════════════════════════════════════════
+function setupInput(){
+    window.addEventListener('keydown',e=>{
+        switch(e.key.toLowerCase()){
+            case 'arrowup':    case 'w': keys.forward=true; break;
+            case 'arrowdown':  case 's': keys.backward=true; break;
+            case 'arrowleft':  case 'a': keys.left=true; break;
+            case 'arrowright': case 'd': keys.right=true; break;
+            case ' ': keys.handbrake=true; e.preventDefault(); break;
+            case 'm': toggleHUD(); break;
+        }
+    });
+    window.addEventListener('keyup',e=>{
+        switch(e.key.toLowerCase()){
+            case 'arrowup':    case 'w': keys.forward=false; break;
+            case 'arrowdown':  case 's': keys.backward=false; break;
+            case 'arrowleft':  case 'a': keys.left=false; break;
+            case 'arrowright': case 'd': keys.right=false; break;
+            case ' ': keys.handbrake=false; break;
+        }
+    });
+}
+
+function toggleHUD(){
+    hudVisible=!hudVisible;
+    const el=document.getElementById('hud-left');
+    if(hudVisible) el.classList.remove('hidden-hud');
+    else el.classList.add('hidden-hud');
+}
+
+// ══════════════════════════════════════════
+// STAGE BUILD
+// ══════════════════════════════════════════
+function clearScene(){
+    for(const obj of sceneObjects){ scene.remove(obj); }
+    sceneObjects=[];
+    // 조명도 제거
+    scene.children.filter(c=>c.isLight).forEach(l=>scene.remove(l));
+}
+
+function buildStage(stageNum){
+    clearScene();
+    currentStage=stageNum;
+
+    // 스테이지 배지 업데이트
+    document.getElementById('stage-badge').textContent=`STAGE ${stageNum}`;
+
+    // 스플라인 포인트 (두 스테이지 같은 레이아웃, 다른 환경)
+    const pts=[
+        new THREE.Vector3(0,0.8,0),
+        new THREE.Vector3(0,0.8,-200),
+        new THREE.Vector3(100,0.8,-400),
+        new THREE.Vector3(300,0.8,-550),
+        new THREE.Vector3(500,0.8,-600),
+        new THREE.Vector3(700,0.8,-750),
+        new THREE.Vector3(750,0.8,-1000),
+        new THREE.Vector3(650,0.8,-1250),
+        new THREE.Vector3(400,0.8,-1450),
+        new THREE.Vector3(150,0.8,-1550),
+        new THREE.Vector3(-150,0.8,-1500),
+        new THREE.Vector3(-400,0.8,-1650),
+        new THREE.Vector3(-600,0.8,-1900),
+        new THREE.Vector3(-550,0.8,-2200),
+        new THREE.Vector3(-300,0.8,-2400),
+        new THREE.Vector3(0,0.8,-2600),
+    ];
+    roadSpline=new THREE.CatmullRomCurve3(pts);
+    buildSplineSampleCache();
+
+    // 조명
+    const ambient=new THREE.AmbientLight(stageNum===1?0xffffff:0xffe8c0, stageNum===1?0.9:1.1);
+    scene.add(ambient);
+    const sun=new THREE.DirectionalLight(stageNum===1?0xfffbe3:0xff9900, stageNum===1?1.4:1.8);
+    sun.position.set(stageNum===1?150:300, 400, 150);
+    sun.castShadow=true; sun.shadow.mapSize.set(1024,1024);
+    scene.add(sun);
+
+    if(stageNum===1){
+        scene.background=new THREE.Color(0x87b8e8);
+        scene.fog=new THREE.FogExp2(0x87b8e8,0.003);
+        createEnvironmentStage1();
+    } else {
+        scene.background=new THREE.Color(0xe8a45a);
+        scene.fog=new THREE.FogExp2(0xd4855a,0.002);
+        createEnvironmentStage2();
+    }
+    createRoadAndFences(stageNum);
+
+    // 차량 리셋
+    CAR.pos.copy(roadSpline.getPointAt(0)); CAR.pos.y=0.8;
+    CAR.angle=Math.PI; CAR.speed=0; CAR.angVel=0;
+    CAR.driftMode=false; CAR.slipAngle=0;
+    CAR.collisionCD=0;
+    highestProgress=0;
+
+    updateCarDir();
+}
+
+// ══════════════════════════════════════════
+// SPLINE CACHE
+// ══════════════════════════════════════════
+function buildSplineSampleCache(){
+    splineSamples=[];
+    for(let i=0;i<=SAMPLE_COUNT;i++){
+        const t=i/SAMPLE_COUNT;
+        const pt=roadSpline.getPointAt(t);
+        const tangent=roadSpline.getTangentAt(t).normalize();
+        const normal=new THREE.Vector3(-tangent.z,0,tangent.x).normalize();
+        splineSamples.push({t,pt:pt.clone(),tangent:tangent.clone(),normal:normal.clone()});
+    }
+}
+
+// ══════════════════════════════════════════
+// COLLISION
+// ══════════════════════════════════════════
+function checkGuardrailCollision(){
+    if(CAR.collisionCD>0){CAR.collisionCD--;return;}
+    const pos=CAR.pos;
+    let closestIdx=0,minD2=Infinity;
+    for(let i=0;i<splineSamples.length;i++){
+        const s=splineSamples[i];
+        const dx=pos.x-s.pt.x, dz=pos.z-s.pt.z;
+        const d2=dx*dx+dz*dz;
+        if(d2<minD2){minD2=d2;closestIdx=i;}
+    }
+    const sample=splineSamples[closestIdx];
+    const offset=new THREE.Vector3(pos.x-sample.pt.x,0,pos.z-sample.pt.z);
+    const lateralOffset=offset.dot(sample.normal);
+    if(Math.abs(lateralOffset)>PARAMS.collisionBound){
+        const sideSign=Math.sign(lateralOffset);
+        const safePos=sample.pt.clone().add(sample.normal.clone().multiplyScalar(sideSign*PARAMS.bounceSafe));
+        safePos.y=0.8; CAR.pos.copy(safePos);
+        const wallNormal=sample.normal.clone().multiplyScalar(-sideSign);
+        const vel=CAR.dir.clone().multiplyScalar(CAR.speed);
+        const dot=vel.dot(wallNormal);
+        const reflected=vel.clone().sub(wallNormal.clone().multiplyScalar(2*dot));
+        CAR.speed=reflected.length()*0.4;
+        if(CAR.speed<15) CAR.speed=15;
+        if(reflected.length()>0.1) CAR.angle=Math.atan2(-reflected.x,-reflected.z);
+        else { const ta=Math.atan2(-sample.tangent.x,-sample.tangent.z); CAR.angle=ta; }
+        updateCarDir(); CAR.angVel=0; CAR.slipAngle=0; CAR.collisionCD=30;
+        CAR.health=Math.max(0,CAR.health-5);
+        triggerCrashFX();
+        if(CAR.health<=0){ triggerGameOver(); return; }
+        showMessage('가드레일 충돌! -5% HP');
+    }
+}
+
+// ══════════════════════════════════════════
+// FPV CAMERA  ← 시야를 위로 조정
+// ══════════════════════════════════════════
+function updateCameraFPV(){
+    const eyeOffset=new THREE.Vector3(0.3, 1.6, 0.6);
+    eyeOffset.applyAxisAngle(new THREE.Vector3(0,1,0),CAR.angle);
+    const eyePos=CAR.pos.clone().add(eyeOffset);
+
+    // 시선: 전방 40m, y오프셋 +1.5로 시야 위로 올림
+    const lookTarget=CAR.pos.clone()
+        .add(CAR.dir.clone().multiplyScalar(40))
+        .add(new THREE.Vector3(0, 1.5, 0));
+
+    camera.position.copy(eyePos);
+    camera.lookAt(lookTarget);
+}
+
+// ══════════════════════════════════════════
+// PHYSICS
+// ══════════════════════════════════════════
+function updateCarDir(){ CAR.dir.set(-Math.sin(CAR.angle),0,-Math.cos(CAR.angle)).normalize(); }
+
+function updatePhysics(){
+    const driftMod=keys.handbrake?2.0:1.0; CAR.driftMode=keys.handbrake;
+    const steerStr=PARAMS.steerSpeed*(1.2-(CAR.speed/PARAMS.maxSpeed)*0.45)*driftMod;
+    if(keys.left) CAR.angVel=Math.min(CAR.angVel+steerStr,PARAMS.maxSteer*driftMod);
+    else if(keys.right) CAR.angVel=Math.max(CAR.angVel-steerStr,-PARAMS.maxSteer*driftMod);
+    else CAR.angVel*=0.82;
+    CAR.angle+=CAR.angVel; updateCarDir();
+    if(keys.forward) CAR.speed=Math.min(CAR.speed+PARAMS.accel,PARAMS.maxSpeed);
+    else if(keys.backward) CAR.speed=Math.max(CAR.speed-PARAMS.brake,-30);
+    else CAR.speed*=PARAMS.drag;
+    if(CAR.driftMode&&Math.abs(CAR.speed)>20) CAR.slipAngle+=CAR.angVel*0.55;
+    else CAR.slipAngle*=0.82;
+    const driveDir=CAR.dir.clone().applyAxisAngle(new THREE.Vector3(0,1,0),CAR.slipAngle);
+    CAR.pos.add(driveDir.multiplyScalar(CAR.speed*0.016)); CAR.pos.y=0.8;
+}
+
+// ══════════════════════════════════════════
+// PROGRESS & FINISH
+// ══════════════════════════════════════════
+function calculateProgress(){
+    const pos=CAR.pos;
+    let closestT=0,minD2=Infinity;
+    for(let i=0;i<splineSamples.length;i++){
+        const s=splineSamples[i];
+        const dx=pos.x-s.pt.x,dz=pos.z-s.pt.z;
+        const d2=dx*dx+dz*dz;
+        if(d2<minD2){minD2=d2;closestT=s.t;}
+    }
+    if(closestT>highestProgress) highestProgress=closestT;
+    const pct=Math.min(Math.floor(highestProgress*100),99);
+    document.getElementById('hud-progress').innerText=`${pct}%`;
+    document.getElementById('progress-bar-fill').style.width=`${pct}%`;
+
+    // 피니시 판정
+    const finishPt=roadSpline.getPointAt(1.0);
+    const distToFinish=Math.sqrt((pos.x-finishPt.x)**2+(pos.z-finishPt.z)**2);
+    if(highestProgress>0.85&&distToFinish<30&&CAR.speed>0){
+        if(currentStage===1) finishStage1();
+        else finishStage2();
+    }
+}
+
+function finishStage1(){
+    if(!gameActive) return;
+    gameActive=false;
+    stage1Time=elapsed;
+
+    // 전환 화면 표시
+    const tr=document.getElementById('stage-transition');
+    document.getElementById('trans-title').textContent='STAGE 1 CLEAR!';
+    document.getElementById('trans-time').textContent=`기록: ${fmtTime(stage1Time)}`;
+    tr.classList.add('show');
+
+    setTimeout(()=>{
+        tr.classList.remove('show');
+        // 스테이지 2 로드 후 시작
+        setTimeout(()=>{
+            buildStage(2);
+            // 내구도 유지, 시간 리셋
+            startTime=Date.now(); elapsed=0; highestProgress=0;
+            gameActive=true;
+        },300);
+    },2800);
+}
+
+function finishStage2(){
+    if(!gameActive) return;
+    gameActive=false;
+
+    document.getElementById('final-time-s1').innerText=fmtTime(stage1Time);
+    document.getElementById('final-time-s2').innerText=fmtTime(elapsed);
+    document.getElementById('final-health').innerText=`${CAR.health}%`;
+
+    let rank='A Class';
+    const total=stage1Time+elapsed;
+    if(CAR.health>=85&&total<100000) rank='S Class 🏆 전설의 드라이버';
+    else if(CAR.health>=65&&total<140000) rank='A Class ⭐ 숙련 드라이버';
+    else if(CAR.health>=40) rank='B Class 평범한 주행';
+    else rank='C Class 거친 드라이버';
+    document.getElementById('final-rating').innerText=rank;
+    document.getElementById('finish-overlay').style.display='flex';
+}
+
+// ══════════════════════════════════════════
+// DASHBOARD SYNC
+// ══════════════════════════════════════════
+function syncDashboard(){
+    const spd=Math.abs(Math.floor(CAR.speed));
+    document.getElementById('hud-speed').innerText=`${spd} km/h`;
+    document.getElementById('speed-display').innerHTML=`${spd}<span class="gauge-unit">km/h</span>`;
+
+    const spdRatio=Math.min(spd/PARAMS.maxSpeed,1);
+    const arcOff=264-(264-66)*spdRatio;
+    document.getElementById('speed-arc').setAttribute('stroke-dashoffset',arcOff);
+    document.getElementById('speed-needle').setAttribute('transform',`rotate(${-135+spdRatio*270} 55 55)`);
+
+    let g=1;
+    if(spd>120)g=5; else if(spd>90)g=4; else if(spd>60)g=3; else if(spd>30)g=2;
+    if(CAR.gear!==g){ CAR.gear=g; document.getElementById('hud-gear').innerText=`${g}단`; document.getElementById('gear-display').innerText=g; }
+
+    CAR.targetRPM=1400+(spd%30)*165+(keys.forward?2500:0);
+    if(CAR.targetRPM>8000) CAR.targetRPM=7600+Math.random()*300;
+    CAR.rpm+=(CAR.targetRPM-CAR.rpm)*0.15;
+    const rpmRatio=Math.min((CAR.rpm-1400)/6600,1);
+    document.getElementById('hud-rpm').innerText=`${Math.floor(CAR.rpm)}`;
+    document.getElementById('rpm-display').innerHTML=`${Math.floor(CAR.rpm)}<span class="gauge-unit">RPM</span>`;
+    document.getElementById('rpm-arc').setAttribute('stroke-dashoffset',264-(264-66)*rpmRatio);
+    document.getElementById('rpm-needle').setAttribute('transform',`rotate(${-135+rpmRatio*270} 55 55)`);
+    document.getElementById('rpm-fill').style.width=`${rpmRatio*100}%`;
+    updateEngineAudio(CAR.rpm);
+
+    document.getElementById('hud-health').innerText=`${CAR.health}%`;
+    const hbf=document.getElementById('health-bar-fill');
+    hbf.style.width=`${CAR.health}%`;
+    hbf.style.background=CAR.health<40?'#ef4444':'#10b981';
+
+    // 핸들
+    const sw=document.getElementById('steering-wheel-wrap');
+    if(sw) sw.style.transform=`translateX(-50%) rotate(${(CAR.angVel/PARAMS.maxSteer)*-90}deg)`;
+}
+
+// ══════════════════════════════════════════
+// UTILS
+// ══════════════════════════════════════════
+function fmtTime(ms){ const m=Math.floor(ms/60000),s=Math.floor((ms%60000)/1000),cs=Math.floor((ms%1000)/10); return `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}.${String(cs).padStart(2,'0')}`; }
+
+function showMessage(txt){
+    const el=document.getElementById('game-message');
+    el.innerText=txt; el.style.display='block'; el.classList.add('collision-flash');
+    setTimeout(()=>{el.style.display='none';el.classList.remove('collision-flash');},1300);
+}
+function triggerCrashFX(){
+    playCrashSound();
+    const ck=document.getElementById('cockpit-overlay');
+    ck.style.transform='translate(10px,8px) rotate(1deg)';
+    setTimeout(()=>{ck.style.transform='translate(-8px,-5px) rotate(-1deg)';},70);
+    setTimeout(()=>{ck.style.transform='';},150);
+}
+
+// ══════════════════════════════════════════
+// RESET
+// ══════════════════════════════════════════
+function resetGame(){
+    CAR.health=100; CAR.gear=1; CAR.rpm=1400; CAR.targetRPM=1400;
+    stage1Time=0;
+    document.getElementById('finish-overlay').style.display='none';
+    document.getElementById('start-overlay').style.display='none';
+    document.getElementById('gameover-overlay').style.display='none';
+    document.getElementById('health-bar-fill').style.width='100%';
+    document.getElementById('progress-bar-fill').style.width='0%';
+    buildStage(1);
+    startTime=Date.now(); elapsed=0; highestProgress=0;
+    gameActive=true;
+}
+function triggerGameOver(){
+    if(!gameActive) return;
+    gameActive=false;
+    CAR.speed=0;
+    const pct=Math.min(Math.floor(highestProgress*100),99);
+    document.getElementById('go-stage').innerText=`STAGE ${currentStage}`;
+    document.getElementById('go-time').innerText=fmtTime(elapsed);
+    document.getElementById('go-progress').innerText=`${pct}%`;
+    const ov=document.getElementById('gameover-overlay');
+    ov.style.display='flex';
+}
+
+document.getElementById('gameover-retry-btn').addEventListener('click',resetGame);
+document.getElementById('start-btn').addEventListener('click',resetGame);
+document.getElementById('restart-btn').addEventListener('click',resetGame);
+
+// ══════════════════════════════════════════
+// ANIMATE
+// ══════════════════════════════════════════
+function animate(){
+    requestAnimationFrame(animate);
+    if(gameActive){
+        elapsed=Date.now()-startTime;
+        document.getElementById('lap-timer').innerText=fmtTime(elapsed);
+        updatePhysics();
+        checkGuardrailCollision();
+        calculateProgress();
+        syncDashboard();
+    }
+    updateCameraFPV();
+    renderer.render(scene,camera);
+}
+
+// ══════════════════════════════════════════
+// WORLD: STAGE 1 — 산악 숲
+// ══════════════════════════════════════════
+function createEnvironmentStage1(){
+    const geo=new THREE.PlaneGeometry(3500,3500,180,180);
+    const spPts=[]; for(let s=0;s<=150;s++) spPts.push(roadSpline.getPointAt(s/150));
+    const bsz=150,bk={};
+    spPts.forEach(p=>{const k=Math.floor(p.z/bsz);if(!bk[k])bk[k]=[];bk[k].push(p);});
+    const pa=geo.attributes.position;
+    for(let i=0;i<pa.count;i++){
+        const vx=pa.getX(i),vy=pa.getY(i),wz=-vy;
+        const bc=Math.floor(wz/bsz); let minD=Infinity;
+        for(let b=bc-2;b<=bc+2;b++){const bp=bk[b];if(bp)for(const p of bp){const dx=vx-p.x,dz=wz-p.z,d=Math.sqrt(dx*dx+dz*dz);if(d<minD)minD=d;}}
+        let h=Math.sin(vx*0.004)*Math.cos(vy*0.004)*55+Math.sin(vx*0.012)*15;
+        if(minD<60)h=-5; else if(minD<220){const t=(minD-60)/160,st=t*t*(3-2*t);h=THREE.MathUtils.lerp(-5,h,st);}
+        pa.setZ(i,h);
+    }
+    geo.computeVertexNormals();
+    const gc=document.createElement('canvas'); gc.width=128; gc.height=128;
+    const gx=gc.getContext('2d'); gx.fillStyle='#2d4a22'; gx.fillRect(0,0,128,128);
+    gx.fillStyle='#22381a'; for(let i=0;i<300;i++) gx.fillRect(Math.random()*128,Math.random()*128,Math.random()*15+5,Math.random()*15+5);
+    const gt=new THREE.CanvasTexture(gc); gt.wrapS=gt.wrapT=THREE.RepeatWrapping; gt.repeat.set(60,60);
+    const gm=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({map:gt,roughness:0.95}));
+    gm.rotation.x=-Math.PI/2; gm.position.y=-0.5; gm.receiveShadow=true;
+    scene.add(gm); sceneObjects.push(gm);
+
+    // 구름
+    const cgeo=new THREE.SphereGeometry(25,6,4),cmat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:1,transparent:true,opacity:0.9});
+    for(let i=0;i<20;i++){
+        const c=new THREE.Mesh(cgeo,cmat);
+        c.position.set((Math.random()-.5)*2000,150+Math.random()*200,(Math.random()-.5)*2000);
+        c.scale.set(1+Math.random()*3,.4+Math.random()*.4,1+Math.random()*2);
+        scene.add(c); sceneObjects.push(c);
+    }
+}
+
+// ══════════════════════════════════════════
+// WORLD: STAGE 2 — 사막 황야
+// ══════════════════════════════════════════
+function createEnvironmentStage2(){
+    // 지형
+    const geo=new THREE.PlaneGeometry(4000,4000,200,200);
+    const spPts=[]; for(let s=0;s<=150;s++) spPts.push(roadSpline.getPointAt(s/150));
+    const bsz=150,bk={};
+    spPts.forEach(p=>{const k=Math.floor(p.z/bsz);if(!bk[k])bk[k]=[];bk[k].push(p);});
+    const pa=geo.attributes.position;
+    for(let i=0;i<pa.count;i++){
+        const vx=pa.getX(i),vy=pa.getY(i),wz=-vy;
+        const bc=Math.floor(wz/bsz); let minD=Infinity;
+        for(let b=bc-2;b<=bc+2;b++){const bp=bk[b];if(bp)for(const p of bp){const dx=vx-p.x,dz=wz-p.z,d=Math.sqrt(dx*dx+dz*dz);if(d<minD)minD=d;}}
+        // 사막: 완만한 모래 언덕
+        let h=Math.sin(vx*0.003)*Math.cos(vy*0.003)*18+Math.sin(vx*0.008+1)*8+Math.cos(vy*0.006)*12;
+        if(minD<60)h=-5; else if(minD<220){const t=(minD-60)/160,st=t*t*(3-2*t);h=THREE.MathUtils.lerp(-5,h,st);}
+        pa.setZ(i,h);
+    }
+    geo.computeVertexNormals();
+
+    // 사막 모래 텍스처 (캔버스로 생성)
+    const sc=document.createElement('canvas'); sc.width=256; sc.height=256;
+    const sx=sc.getContext('2d');
+    // 기본 모래색
+    sx.fillStyle='#c4943a'; sx.fillRect(0,0,256,256);
+    // 모래 입자 노이즈
+    for(let i=0;i<4000;i++){
+        const r=Math.random();
+        sx.fillStyle=r>0.7?'#d4a855':r>0.4?'#b8832e':'#a06820';
+        sx.fillRect(Math.random()*256,Math.random()*256,Math.random()*4+1,Math.random()*4+1);
+    }
+    // 모래 결 (ripple)
+    for(let y=0;y<256;y+=6){
+        sx.strokeStyle='rgba(180,140,60,0.18)';
+        sx.lineWidth=1.5;
+        sx.beginPath(); sx.moveTo(0,y+Math.sin(y*0.3)*2);
+        for(let x=0;x<256;x+=4) sx.lineTo(x,y+Math.sin(x*0.08+y*0.05)*3);
+        sx.stroke();
+    }
+    const st=new THREE.CanvasTexture(sc); st.wrapS=st.wrapT=THREE.RepeatWrapping; st.repeat.set(50,50);
+    const gm=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({map:st,roughness:0.98,metalness:0.0}));
+    gm.rotation.x=-Math.PI/2; gm.position.y=-0.5; gm.receiveShadow=true;
+    scene.add(gm); sceneObjects.push(gm);
+
+    // 태양 원반 (먼 하늘에 큰 노란 구체)
+    const sunSphere=new THREE.Mesh(
+        new THREE.SphereGeometry(60,16,16),
+        new THREE.MeshBasicMaterial({color:0xffdd44})
+    );
+    sunSphere.position.set(600,700,-1800);
+    scene.add(sunSphere); sceneObjects.push(sunSphere);
+
+    // 열기 아지랑이 효과 — 원거리 안개 띠
+    const hazeGeo=new THREE.PlaneGeometry(4000,80);
+    const hazeMat=new THREE.MeshBasicMaterial({color:0xffb86a,transparent:true,opacity:0.13,side:THREE.DoubleSide});
+    for(let h=0;h<4;h++){
+        const haze=new THREE.Mesh(hazeGeo,hazeMat);
+        haze.position.set(0,1.5+h*0.4,-(800+h*200));
+        scene.add(haze); sceneObjects.push(haze);
+    }
+
+    // 붉은 사암 암석
+    const rockColors=[0x8b4513,0xa0522d,0x9b3a10,0xcd853f];
+    for(let i=0;i<60;i++){
+        const t=i/60;
+        const pt=roadSpline.getPointAt(t);
+        const tangent=roadSpline.getTangentAt(t);
+        const normal=new THREE.Vector3(-tangent.z,0,tangent.x).normalize();
+        const side=Math.random()>0.5?1:-1;
+        const dist=PARAMS.roadHalfW+18+Math.random()*60;
+        const rockPos=pt.clone().add(normal.clone().multiplyScalar(side*dist));
+
+        const rh=4+Math.random()*12, rw=3+Math.random()*8;
+        const rg=new THREE.BoxGeometry(rw,rh,rw*(0.7+Math.random()*0.6));
+        // 모서리 불규칙하게
+        const rpos=rg.attributes.position;
+        for(let v=0;v<rpos.count;v++){
+            rpos.setX(v,rpos.getX(v)+(Math.random()-.5)*1.2);
+            rpos.setY(v,rpos.getY(v)+(Math.random()-.5)*0.8);
+        }
+        rg.computeVertexNormals();
+        const rm=new THREE.Mesh(rg,new THREE.MeshStandardMaterial({color:rockColors[Math.floor(Math.random()*rockColors.length)],roughness:0.95,metalness:0.0}));
+        rm.position.set(rockPos.x,rockPos.y+rh/2-0.5,rockPos.z);
+        rm.rotation.y=Math.random()*Math.PI;
+        rm.castShadow=true;
+        scene.add(rm); sceneObjects.push(rm);
+    }
+
+    // 선인장
+    for(let i=0;i<45;i++){
+        const t=i/45;
+        const pt=roadSpline.getPointAt(t);
+        const tangent=roadSpline.getTangentAt(t);
+        const normal=new THREE.Vector3(-tangent.z,0,tangent.x).normalize();
+        const side=(Math.random()>0.5?1:-1);
+        const dist=PARAMS.roadHalfW+25+Math.random()*80;
+        const cpos=pt.clone().add(normal.clone().multiplyScalar(side*dist));
+        createCactus(cpos);
+    }
+
+    // 멀리 보이는 메사(평정 암산)
+    const mesaColors=[0x8b4513,0x7a3a10,0xa05020];
+    for(let i=0;i<8;i++){
+        const angle=Math.random()*Math.PI*2;
+        const dist=800+Math.random()*600;
+        const mh=80+Math.random()*120, mw=100+Math.random()*200;
+        const mg=new THREE.CylinderGeometry(mw*0.55,mw,mh,8);
+        const mm=new THREE.Mesh(mg,new THREE.MeshStandardMaterial({color:mesaColors[i%3],roughness:0.95}));
+        mm.position.set(Math.cos(angle)*dist,mh/2-10,Math.sin(angle)*dist-1200);
+        scene.add(mm); sceneObjects.push(mm);
+    }
+
+    // 모래 먼지 파티클 (static dots)
+    const dustGeo=new THREE.BufferGeometry();
+    const dustVerts=[]; const dustCount=200;
+    for(let i=0;i<dustCount;i++){
+        dustVerts.push((Math.random()-.5)*3000,(Math.random()*3),(Math.random()-.5)*3000);
+    }
+    dustGeo.setAttribute('position',new THREE.Float32BufferAttribute(dustVerts,3));
+    const dustMat=new THREE.PointsMaterial({color:0xe4a855,size:0.8,transparent:true,opacity:0.5});
+    const dust=new THREE.Points(dustGeo,dustMat);
+    scene.add(dust); sceneObjects.push(dust);
+}
+
+// 선인장 생성
+function createCactus(pos){
+    const mat=new THREE.MeshStandardMaterial({color:0x2d6a2d,roughness:0.9});
+    const g=new THREE.Group(); g.position.copy(pos);
+    // 몸통
+    const h=3+Math.random()*4;
+    const trunk=new THREE.Mesh(new THREE.CylinderGeometry(0.35,0.45,h,7),mat);
+    trunk.position.y=h/2; trunk.castShadow=true; g.add(trunk);
+    // 팔 (1~2개)
+    const arms=1+Math.floor(Math.random()*2);
+    for(let a=0;a<arms;a++){
+        const armH=1.5+Math.random()*2;
+        const armY=h*0.5+Math.random()*h*0.3;
+        const armDir=a===0?1:-1;
+        const armHoriz=new THREE.Mesh(new THREE.CylinderGeometry(0.2,0.22,1.2,6),mat);
+        armHoriz.rotation.z=armDir*Math.PI/2;
+        armHoriz.position.set(armDir*0.7,armY,0); armHoriz.castShadow=true; g.add(armHoriz);
+        const armVert=new THREE.Mesh(new THREE.CylinderGeometry(0.2,0.22,armH,6),mat);
+        armVert.position.set(armDir*1.3,armY+armH/2,0); armVert.castShadow=true; g.add(armVert);
+    }
+    const sc=0.7+Math.random()*0.8; g.scale.set(sc,sc,sc);
+    g.rotation.y=Math.random()*Math.PI;
+    scene.add(g); sceneObjects.push(g);
+}
+
+// ══════════════════════════════════════════
+// ROAD & FENCES (공용, 스테이지별 색상 다름)
+// ══════════════════════════════════════════
+function createRoadAndFences(stageNum){
+    const segs=300;
+    const verts=[],uvs=[],idxs=[];
+
+    // 아스팔트 텍스처
+    const c=document.createElement('canvas'); c.width=512; c.height=512;
+    const cx=c.getContext('2d');
+    if(stageNum===1){
+        cx.fillStyle='#1e1e20'; cx.fillRect(0,0,512,512);
+        for(let i=0;i<6000;i++){ cx.fillStyle=Math.random()>.5?'#141415':'#28282b'; cx.fillRect(Math.random()*512,Math.random()*512,2,2); }
+        cx.fillStyle='#eab308'; cx.fillRect(250,0,4,512); cx.fillRect(258,0,4,512);
+        cx.fillStyle='#ffffff'; cx.fillRect(15,0,8,512); cx.fillRect(489,0,8,512);
+    } else {
+        // 사막 도로: 밝은 베이지/회색 콘크리트
+        cx.fillStyle='#c8b89a'; cx.fillRect(0,0,512,512);
+        for(let i=0;i<4000;i++){ cx.fillStyle=Math.random()>.5?'#c0ad90':'#d4c4a8'; cx.fillRect(Math.random()*512,Math.random()*512,2,2); }
+        cx.fillStyle='#e8e830'; cx.fillRect(250,0,5,512); cx.fillRect(259,0,5,512);
+        cx.fillStyle='#ffffff'; cx.fillRect(15,0,8,512); cx.fillRect(489,0,8,512);
+    }
+    const asphalt=new THREE.CanvasTexture(c); asphalt.wrapS=asphalt.wrapT=THREE.RepeatWrapping; asphalt.repeat.set(1,120);
+
+    for(let i=0;i<=segs;i++){
+        const t=i/segs;
+        const pt=roadSpline.getPointAt(t);
+        const tangent=roadSpline.getTangentAt(t);
+        const normal=new THREE.Vector3(-tangent.z,0,tangent.x).normalize();
+        const L=pt.clone().add(normal.clone().multiplyScalar(PARAMS.roadHalfW));
+        const R=pt.clone().add(normal.clone().multiplyScalar(-PARAMS.roadHalfW));
+        verts.push(L.x,L.y,L.z,R.x,R.y,R.z); uvs.push(0,t,1,t);
+        if(i<segs){const r1=i*2,r2=(i+1)*2;idxs.push(r1,r1+1,r2,r1+1,r2+1,r2);}
+    }
+    const rg=new THREE.BufferGeometry();
+    rg.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
+    rg.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
+    rg.setIndex(idxs); rg.computeVertexNormals();
+    const roadMesh=new THREE.Mesh(rg,new THREE.MeshStandardMaterial({map:asphalt,roughness:0.8,metalness:0.1,side:THREE.DoubleSide}));
+    roadMesh.receiveShadow=true; scene.add(roadMesh); sceneObjects.push(roadMesh);
+
+    // 가드레일 (스테이지 2: 주황색 콘크리트 방벽)
+    const postColor=stageNum===1?0x8e94a0:0xd4863a;
+    const railColor=stageNum===1?0x9ca3af:0xc07830;
+    const postGeo=new THREE.CylinderGeometry(0.2,0.2,4.5,6);
+    const postMat=new THREE.MeshStandardMaterial({color:postColor,metalness:stageNum===1?0.9:0.2,roughness:stageNum===1?0.15:0.8});
+    const railMat=new THREE.MeshStandardMaterial({color:railColor,metalness:stageNum===1?0.85:0.1,roughness:stageNum===1?0.1:0.85});
+    const fSteps=150;
+
+    for(let i=0;i<=fSteps;i++){
+        const t=i/fSteps;
+        const pt=roadSpline.getPointAt(t);
+        const tangent=roadSpline.getTangentAt(t);
+        const normal=new THREE.Vector3(-tangent.z,0,tangent.x).normalize();
+        const Lp=pt.clone().add(normal.clone().multiplyScalar(PARAMS.roadHalfW));
+        const Rp=pt.clone().add(normal.clone().multiplyScalar(-PARAMS.roadHalfW));
+
+        const pL=new THREE.Mesh(postGeo,postMat); pL.position.set(Lp.x,Lp.y+1.8,Lp.z); pL.castShadow=true; scene.add(pL); sceneObjects.push(pL);
+        const pR=new THREE.Mesh(postGeo,postMat); pR.position.set(Rp.x,Rp.y+1.8,Rp.z); pR.castShadow=true; scene.add(pR); sceneObjects.push(pR);
+
+        if(i<fSteps){
+            const t2=(i+1)/fSteps;
+            const pt2=roadSpline.getPointAt(t2);
+            const tan2=roadSpline.getTangentAt(t2);
+            const nor2=new THREE.Vector3(-tan2.z,0,tan2.x).normalize();
+            const Ln=pt2.clone().add(nor2.clone().multiplyScalar(PARAMS.roadHalfW));
+            const Rn=pt2.clone().add(nor2.clone().multiplyScalar(-PARAMS.roadHalfW));
+            for(const bh of[1.2,2.7]){
+                const rL=new THREE.Mesh(new THREE.BoxGeometry(0.15,0.4,Lp.distanceTo(Ln)+0.2),railMat);
+                rL.position.copy(Lp).add(Ln).multiplyScalar(0.5); rL.position.y=Lp.y+bh;
+                const tl=Ln.clone();tl.y=rL.position.y;rL.lookAt(tl);scene.add(rL);sceneObjects.push(rL);
+                const rR=new THREE.Mesh(new THREE.BoxGeometry(0.15,0.4,Rp.distanceTo(Rn)+0.2),railMat);
+                rR.position.copy(Rp).add(Rn).multiplyScalar(0.5);rR.position.y=Rp.y+bh;
+                const tr=Rn.clone();tr.y=rR.position.y;rR.lookAt(tr);scene.add(rR);sceneObjects.push(rR);
+            }
+        }
+
+        // 사이드 오브젝트 (숲 or 선인장은 environment에서 처리)
+        if(stageNum===1&&i>2&&i<fSteps-2&&i%2===0){
+            const lt=pt.clone().add(normal.clone().multiplyScalar(PARAMS.roadHalfW+14+Math.random()*30));
+            const rt=pt.clone().add(normal.clone().multiplyScalar(-(PARAMS.roadHalfW+14+Math.random()*30)));
+            createTree(lt); createTree(rt);
+        }
+
+        if(i===fSteps-1) createFinishGate(pt,tangent,stageNum);
+    }
+}
+
+function createTree(pos){
+    const g=new THREE.Group(); g.position.copy(pos);
+    const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.4,.8,10,5),new THREE.MeshStandardMaterial({color:0x4a2a18,roughness:.9}));
+    trunk.position.y=5; trunk.castShadow=true; g.add(trunk);
+    const cols=[0x1e351a,0x244220,0x2a4c25,0x31562c];
+    for(let j=0;j<4;j++){
+        const f=new THREE.Mesh(new THREE.ConeGeometry(5-j*.9,6-j*.5,6),new THREE.MeshStandardMaterial({color:cols[j],roughness:.85}));
+        f.position.y=8+j*3.5;f.castShadow=true;g.add(f);
+    }
+    const sc=.8+Math.random()*.7;g.scale.set(sc,sc,sc);
+    scene.add(g);sceneObjects.push(g);
+}
+
+function createFinishGate(pos, tangent, stageNum){
+    const g=new THREE.Group(); g.position.copy(pos);
+    const ang=Math.atan2(tangent.x,tangent.z); g.rotation.y=ang;
+    const poleColor=stageNum===1?0xeab308:0xff6600;
+    const poleMat=new THREE.MeshStandardMaterial({color:poleColor,metalness:0.6});
+    const pGeo=new THREE.CylinderGeometry(.35,.35,22,6);
+    const pL=new THREE.Mesh(pGeo,poleMat);pL.position.set(-13,11,0);pL.castShadow=true;g.add(pL);
+    const pR=new THREE.Mesh(pGeo,poleMat);pR.position.set(13,11,0);pR.castShadow=true;g.add(pR);
+
+    const bc=document.createElement('canvas');bc.width=512;bc.height=128;
+    const bx=bc.getContext('2d');
+    bx.fillStyle=stageNum===1?'#ffffff':'#ffeecc';bx.fillRect(0,0,512,128);
+    bx.fillStyle='#000000';
+    for(let y=0;y<128;y+=32)for(let x=0;x<512;x+=32)
+        if((Math.floor(x/32)+Math.floor(y/32))%2===0)bx.fillRect(x,y,32,32);
+    bx.fillStyle=stageNum===1?'#dc2626':'#ff6600';
+    bx.font='bold 45px Impact,sans-serif'; bx.textAlign='center';
+    bx.fillText(stageNum===1?'FINISH STAGE 1':'FINISH STAGE 2',256,75);
+    const banner=new THREE.Mesh(new THREE.BoxGeometry(26,4,0.5),new THREE.MeshStandardMaterial({map:new THREE.CanvasTexture(bc),roughness:0.8}));
+    banner.position.set(0,20,0);banner.castShadow=true;g.add(banner);
+    scene.add(g);sceneObjects.push(g);
+}
+
+// START
+window.onload=init;
+</script>
+</body>
+</html>
